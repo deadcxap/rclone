@@ -1,0 +1,108 @@
+name: VK Workspace release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v1.77.0-vkworkspace.1)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency: vkworkspace-release-${{ inputs.tag }}
+
+env:
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - {os: linux, arch: amd64}
+          - {os: linux, arch: arm64}
+          - {os: windows, arch: amd64}
+          - {os: darwin, arch: arm64, runner: macos-latest}
+    runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
+    env:
+      NAME: rclone-${{ inputs.tag }}-${{ matrix.os }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check release tag
+        run: |
+          version=$(cat VERSION)
+          [[ "$TAG" == "$version"-vkworkspace.* && "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-vkworkspace\.[1-9][0-9]*$ ]]
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - name: Test Mail.ru backends
+        if: matrix.os == 'linux' && matrix.arch == 'amd64'
+        run: RCLONE_CONFIG=/notfound go test ./backend/mailru/...
+      - name: Install macFUSE
+        if: matrix.os == 'darwin'
+        run: brew install --cask macfuse
+      - name: Build and package
+        shell: bash
+        run: |
+          binary=rclone
+          export CGO_ENABLED=0
+          flags=()
+          case "${{ matrix.os }}" in
+            windows)
+              go run bin/resource_windows.go -arch amd64 -version "$TAG"
+              binary=rclone.exe
+              flags=(-tags cmount -buildmode=exe)
+              ;;
+            darwin)
+              export CGO_ENABLED=1 CGO_CFLAGS=-I/usr/local/include CGO_LDFLAGS=-L/usr/local/lib
+              flags=(-tags cmount)
+              ;;
+          esac
+          mkdir "$NAME"
+          GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} go build -trimpath "${flags[@]}" \
+            -ldflags "-s -w -X github.com/rclone/rclone/fs.Version=$TAG" -o "$NAME/$binary" .
+          cp COPYING docs/content/mailru-vkworkspace.md "$NAME/"
+          zip -qr "$NAME.zip" "$NAME"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}
+          path: ${{ env.NAME }}.zip
+          compression-level: 0
+          retention-days: 1
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: rclone-*
+          merge-multiple: true
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          archives=(rclone-*.zip)
+          [[ ${#archives[@]} == 4 ]]
+          for archive in "${archives[@]}"; do unzip -tq "$archive"; done
+          sha256sum "${archives[@]}" > SHA256SUMS
+          tags=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$TAG" <<< "$tags"; then
+            echo "::error::Tag $TAG already exists. Choose a new release number."
+            exit 1
+          fi
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "rclone $TAG" \
+            --notes "Unofficial rclone build for VK Workspace accounts on custom domains.
+
+          Choose \`mailru-vkworkspace\` in \`rclone config\` or change the existing remote's type to \`mailru-vkworkspace\`. Use a full-access app password.
+
+          Windows mount requires WinFsp. macOS mount requires macFUSE.
+          [Configuration guide](https://github.com/$GH_REPO/blob/$TAG/docs/content/mailru-vkworkspace.md)" \
+            "${archives[@]}" SHA256SUMS
