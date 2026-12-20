@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -129,12 +128,20 @@ func TestMailruBackends(t *testing.T) {
 					}
 					_, _ = io.WriteString(w, `{"body":{"home":"/copy","kind":"file","hash":"0000000000000000000000000000000000000000","mtime":123}}`)
 				case "POST /api/" + tc.version + "/folder":
+					if r.FormValue("home") == "/team" {
+						_, _ = io.WriteString(w, `{"body":{"home":"/team","type":"folder","kind":"domain-folder","list":[]}}`)
+						return
+					}
 					assert.Equal(t, "/", r.FormValue("home"))
 					if !retried.Swap(true) {
 						w.WriteHeader(http.StatusServiceUnavailable)
 						return
 					}
-					_, _ = fmt.Fprintf(w, `{"body":{"kind":"folder","count":{"files":2},"list":[{"home":"/file%s","kind":"file","hash":"0000000000000000000000000000000000000000","mtime":123}]}}`, r.FormValue("offset"))
+					if r.FormValue("offset") == "1" {
+						_, _ = io.WriteString(w, `{"body":{"kind":"folder","count":{"files":1,"folders":1},"list":[{"home":"/team","type":"folder","kind":"domain-folder"}]}}`)
+						return
+					}
+					_, _ = io.WriteString(w, `{"body":{"kind":"folder","count":{"files":1,"folders":1},"list":[{"home":"/file0","kind":"file","hash":"0000000000000000000000000000000000000000","mtime":123}]}}`)
 				case "GET /api/" + tc.version + "/user":
 					_, _ = io.WriteString(w, `{"body":{"cloud":{"space":{"bytes_total":100,"bytes_used":20}}}}`)
 				case "POST /api/" + tc.version + "/file/copy":
@@ -166,7 +173,11 @@ func TestMailruBackends(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, entries, 2)
 			assert.Equal(t, "file0", entries[0].Remote())
-			assert.Equal(t, "file1", entries[1].Remote())
+			assert.Equal(t, "team", entries[1].Remote())
+			assert.Implements(t, (*fs.Directory)(nil), entries[1])
+			children, err := tc.remote.List(ctx, "team")
+			require.NoError(t, err)
+			assert.Empty(t, children)
 			src := entries[0].(fs.Object)
 			assert.Same(t, tc.remote, src.Fs())
 			_, err = tc.remote.NewObject(ctx, "missing")

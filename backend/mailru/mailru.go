@@ -716,7 +716,7 @@ func (f *Fs) isDir(kind, path string) (bool, error) {
 		return false, nil
 	case "folder":
 		// fall thru
-	case "camera-upload", "mounted", "shared":
+	case "camera-upload", "domain-folder", "mounted", "shared":
 		fs.Debugf(f, "[%s]: folder has type %q", path, kind)
 	default:
 		if !f.quirks.unknowndirs {
